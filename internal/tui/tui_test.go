@@ -5,11 +5,16 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/color"
+	"image/draw"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -17,6 +22,7 @@ import (
 
 	"charm.land/bubbles/v2/spinner"
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/Dissssy/vsservman/internal/config"
 	"github.com/Dissssy/vsservman/internal/lock"
@@ -44,7 +50,30 @@ func (f *fakeDB) serve(w http.ResponseWriter, r *http.Request) {
 	defer f.mu.Unlock()
 	switch {
 	case r.URL.Path == "/api/gameversions":
-		json.NewEncoder(w).Encode(map[string]any{"gameversions": []map[string]string{{"name": "1.21.6"}, {"name": "1.22.0"}}})
+		json.NewEncoder(w).Encode(map[string]any{"gameversions": fakeGames})
+	case r.URL.Path == "/api/mods":
+		// Only the game version filter is implemented: gv is a tag id.
+		var game string
+		for _, g := range fakeGames {
+			if fmt.Sprint(g.TagID) == r.URL.Query().Get("gv") {
+				game = g.Name
+			}
+		}
+		list := []moddb.Listing{}
+		for key, mod := range f.mods {
+			if key != mod.URLAlias {
+				continue // each mod is stored under two keys
+			}
+			if game != "" && !slices.ContainsFunc(mod.Releases, func(r moddb.Release) bool { return r.HasTag(game) }) {
+				continue
+			}
+			list = append(list, moddb.Listing{ModID: mod.ModID, Name: mod.Name, Summary: "the " + mod.Name + " mod", URLAlias: mod.URLAlias, ModIDStrs: []string{mod.URLAlias}, Logo: mod.Logo, Downloads: mod.Downloads})
+		}
+		json.NewEncoder(w).Encode(map[string]any{"statuscode": "200", "mods": list})
+	case r.URL.Path == "/logo.png":
+		img := image.NewRGBA(image.Rect(0, 0, 4, 4))
+		draw.Draw(img, img.Bounds(), image.NewUniform(color.RGBA{200, 10, 10, 255}), image.Point{}, draw.Src)
+		png.Encode(w, img)
 	case strings.HasPrefix(r.URL.Path, "/api/mod/"):
 		mod := f.mods[strings.TrimPrefix(r.URL.Path, "/api/mod/")]
 		if mod == nil {
@@ -81,13 +110,16 @@ func testConfig(t *testing.T, dir, game string) config.Config {
 	return cfg
 }
 
+var fakeGames = []moddb.GameVersion{{TagID: -1, Name: "1.21.6"}, {TagID: -2, Name: "1.22.0"}}
+
 // release publishes version of a mod for game, depending on deps.
 func (f *fakeDB) release(t *testing.T, dbID int, modID, version, game string, deps map[string]string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	mod := f.mods[modID]
 	if mod == nil {
-		mod = &moddb.Mod{ModID: dbID, Name: modID, URLAlias: modID, Side: "both"}
+		mod = &moddb.Mod{ModID: dbID, Name: modID, URLAlias: modID, Side: "both", Downloads: 1000 * dbID,
+			Logo: f.srv.URL + "/logo.png", Text: "<p>All about <b>" + modID + "</b>.</p>"}
 		f.mods[modID], f.mods[fmt.Sprint(dbID)] = mod, mod
 	}
 	name := fmt.Sprintf("%s-%s.zip", modID, version)
@@ -177,6 +209,10 @@ func (h *harness) keys(ks ...string) {
 			h.send(tea.KeyPressMsg{Code: tea.KeyEscape})
 		case "ctrl+u":
 			h.send(tea.KeyPressMsg{Code: 'u', Mod: tea.ModCtrl})
+		case "tab":
+			h.send(tea.KeyPressMsg{Code: tea.KeyTab})
+		case "space":
+			h.send(tea.KeyPressMsg{Code: tea.KeySpace, Text: " "})
 		default:
 			if r := []rune(k); len(r) == 1 {
 				h.send(tea.KeyPressMsg{Code: r[0], Text: k})
@@ -187,7 +223,8 @@ func (h *harness) keys(ks ...string) {
 	}
 }
 
-func (h *harness) screen() string { return h.m.View().Content }
+// screen is what the TUI shows, without colors.
+func (h *harness) screen() string { return ansi.Strip(h.m.View().Content) }
 
 func (h *harness) expect(s string) {
 	h.t.Helper()
@@ -260,7 +297,7 @@ func TestLatestReleaseVersionIsRefused(t *testing.T) {
 	m.mgr.DB.BaseURL = db.srv.URL
 	h := newHarness(t, m)
 	h.expect(`RELEASE_VERSION is "latest"`)
-	h.keys("a", "carryon", "enter", "enter")
+	h.keys("a")
 	h.expect(`RELEASE_VERSION is "latest"`)
 }
 
@@ -276,11 +313,8 @@ func TestLeavingFirstRunSetupQuits(t *testing.T) {
 	}
 }
 
-func TestAddUpdateRemove(t *testing.T) {
-	db := newFakeDB(t)
-	db.release(t, 2, "lib", "1.0.0", "1.21.6", nil)
-	db.release(t, 1, "carryon", "1.0.0", "1.21.6", map[string]string{"game": "", "lib": "1.0.0"})
-
+// setup writes a config for game 1.21.6 against db and opens the TUI.
+func setup(t *testing.T, db *fakeDB) (*harness, config.Config) {
 	dir := t.TempDir()
 	cfg := testConfig(t, dir, "1.21.6")
 	cfgPath := filepath.Join(dir, "vsm.toml")
@@ -292,25 +326,57 @@ func TestAddUpdateRemove(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.mgr.DB.BaseURL = db.srv.URL
-	h := newHarness(t, m)
+	return newHarness(t, m), cfg
+}
+
+func TestBrowseInstallUpdateRemove(t *testing.T) {
+	db := newFakeDB(t)
+	db.release(t, 2, "lib", "1.0.0", "1.21.6", nil)
+	db.release(t, 1, "carryon", "1.0.0", "1.21.6", map[string]string{"game": "", "lib": "1.0.0"})
+	db.release(t, 3, "newonly", "1.0.0", "1.22.0", nil)
+
+	h, cfg := setup(t, db)
 	h.expect("No mods installed yet")
 
-	// Add pulls in the dependency.
-	h.keys("a", "carryon", "enter", "enter")
+	// The browser lists only mods for our game version, and search narrows it.
+	h.keys("a")
+	h.expect("2 mods for game 1.21.6")
+	h.expect("the carryon mod")
+	if strings.Contains(h.screen(), "newonly") {
+		t.Fatal("browser lists a mod without a release for 1.21.6")
+	}
+	h.keys("/", "c", "a", "r", "r", "y", "enter")
+	h.expect("1 mod for game 1.21.6")
+
+	// Queue it and install the queue; the dependency comes along.
+	h.keys("space")
+	h.expect("queued: carryon")
+	h.keys("i")
 	h.expect("Apply these changes?")
 	h.expect("+ carryon")
 	h.expect("+ lib")
 	h.keys("y")
 	h.expect("2 changes applied")
+	h.expect("[installed]")
+	if strings.Contains(h.screen(), "queued:") {
+		t.Fatal("queue not cleared after installing it")
+	}
 	if got := modsIn(t, cfg.ModsDir); !reflect.DeepEqual(got, []string{"carryon-1.0.0.zip", "lib-1.0.0.zip"}) {
 		t.Fatalf("Mods folder: %v", got)
 	}
+
+	// Every version lists the other mod too.
+	h.keys("/", "esc", "v")
+	h.expect("3 mods for every game version")
+
+	h.keys("tab")
+	h.expect("2 mods installed")
 	h.expect("dep of carryon")
 
-	// A new release shows up in the table and update installs it.
+	// A new release shows up on the card and update installs it.
 	db.release(t, 1, "carryon", "1.1.0", "1.21.6", map[string]string{"lib": "1.0.0"})
 	h.keys("r")
-	h.expect("1.1.0")
+	h.expect("1.1.0 available")
 	h.keys("u")
 	h.expect("~ carryon")
 	h.keys("y")
@@ -334,26 +400,49 @@ func TestAddUpdateRemove(t *testing.T) {
 	}
 }
 
+func TestModPageAndLogos(t *testing.T) {
+	db := newFakeDB(t)
+	db.release(t, 1, "carryon", "1.0.0", "1.21.6", nil)
+	h, _ := setup(t, db)
+
+	h.keys("a")
+	h.expect("the carryon mod")
+	// The logo is drawn in half blocks in its own colors.
+	if !strings.Contains(h.m.View().Content, "38;2;200;10;10m") {
+		t.Fatal("logo not drawn")
+	}
+
+	h.keys("enter")
+	h.expect("✓ 1.0.0 for game 1.21.6")
+	h.expect("Releases")
+	h.expect("All about")
+	h.keys("space")
+	h.expect("queued for install")
+	h.keys("esc")
+	h.expect("queued: carryon")
+}
+
+func TestAddByReference(t *testing.T) {
+	db := newFakeDB(t)
+	db.release(t, 1, "carryon", "1.0.0", "1.21.6", nil)
+	h, cfg := setup(t, db)
+	h.keys("a", "+", "carryon@1.0.0", "enter", "enter")
+	h.expect("+ carryon")
+	h.keys("y")
+	h.expect("1 change applied")
+	if got := modsIn(t, cfg.ModsDir); !reflect.DeepEqual(got, []string{"carryon-1.0.0.zip"}) {
+		t.Fatalf("Mods folder: %v", got)
+	}
+}
+
 func TestCheckGameVersion(t *testing.T) {
 	db := newFakeDB(t)
 	db.release(t, 1, "carryon", "1.0.0", "1.21.6", nil)
-
-	dir := t.TempDir()
-	cfg := testConfig(t, dir, "1.21.6")
-	cfgPath := filepath.Join(dir, "vsm.toml")
-	if err := config.Save(cfgPath, cfg); err != nil {
-		t.Fatal(err)
-	}
-	m, err := New(cfgPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	m.mgr.DB.BaseURL = db.srv.URL
-	h := newHarness(t, m)
-	h.keys("a", "carryon", "enter", "enter", "y")
+	h, _ := setup(t, db)
+	h.keys("a", "space", "i", "y")
 	h.expect("1 change applied")
 
-	h.keys("g", "enter") // empty means the latest stable game version
+	h.keys("tab", "g", "enter") // empty means the latest stable game version
 	h.expect("Game 1.22.0")
 	h.expect("Some mods have no acceptable release for 1.22.0")
 	h.keys("esc")

@@ -96,7 +96,7 @@ func (m *Model) openSetup(cfg config.Config) tea.Cmd {
 			m.err = err
 			return m.openSetup(c)
 		}
-		m.mgr = manager.New(c)
+		m.setManager(manager.New(c))
 		m.notice, m.err = "saved "+m.cfgPath, nil
 		return m.refresh()
 	}

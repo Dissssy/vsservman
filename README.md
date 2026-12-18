@@ -10,9 +10,18 @@ This needs Go 1.27.5 or newer.
 
 Run `vsm` with no command for the interactive interface. On first run it asks for the settings
 (including the Pelican panel URL, a client API key and the server's identifier) and writes the
-config, readable by root only since it holds the key. Afterwards it lists the installed mods with
-what the mod DB has for the server's game version, and lets you add, remove, update and sync them, edit the config, and check whether
-every mod supports another game version. Every change is shown as a plan before it is applied.
+config, readable by root only since it holds the key. After that it has two tabs, with mods shown
+as cards with their logos drawn in the terminal, and a side panel for the selected mod on wide
+terminals:
+
+- **Installed**: each mod with what the mod DB has for the server's game version. Remove, update
+  and sync mods, edit the config, and check whether every mod supports another game version.
+- **Browse**: the mod DB's mods that have a release for the server's game version (`v` shows every
+  version), searched as you type and sortable. Queue mods with space and install the queue with `i`.
+
+Enter opens a mod's page: its releases, description and screenshots. The mouse works too: click a
+card to select it, click again to open it, and scroll with the wheel. Every change is shown as a
+plan before it is applied.
 
 ```
 vsm                               # interactive interface
@@ -67,5 +76,6 @@ vsm server reinstall              # rerun the egg's install script (data/ is kep
       outdated mods / "all mods now support game X")
 - [ ] Daemon mode and scheduling
 - [x] Bubble Tea TUI: setup, mods, plans, game version check
+- [x] TUI mod cards with logos, a mod DB browser with an install queue, and mod pages
 - [ ] Client-side mods: track them and publish a modpack list, maybe serve them through a companion mod
 - [ ] Store garbage collection, `vsm rollback`

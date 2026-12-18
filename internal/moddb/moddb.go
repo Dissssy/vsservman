@@ -7,9 +7,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -35,14 +38,56 @@ func New() *Client {
 }
 
 type Mod struct {
-	ModID    int       `json:"modid"` // numeric database id
-	AssetID  int       `json:"assetid"`
-	Name     string    `json:"name"`
-	Author   string    `json:"author"`
-	URLAlias string    `json:"urlalias"`
-	Side     string    `json:"side"` // "server", "client" or "both"
-	Type     string    `json:"type"`
-	Releases []Release `json:"releases"`
+	ModID           int          `json:"modid"` // numeric database id
+	AssetID         int          `json:"assetid"`
+	Name            string       `json:"name"`
+	Text            string       `json:"text"` // the mod page's description, as HTML
+	Author          string       `json:"author"`
+	URLAlias        string       `json:"urlalias"`
+	Logo            string       `json:"logofile"`
+	HomepageURL     string       `json:"homepageurl"`
+	SourceCodeURL   string       `json:"sourcecodeurl"`
+	IssueTrackerURL string       `json:"issuetrackerurl"`
+	WikiURL         string       `json:"wikiurl"`
+	Downloads       int          `json:"downloads"`
+	Follows         int          `json:"follows"`
+	Side            string       `json:"side"` // "server", "client" or "both"
+	Type            string       `json:"type"`
+	Created         string       `json:"created"`
+	LastReleased    string       `json:"lastreleased"`
+	Tags            []string     `json:"tags"`
+	Releases        []Release    `json:"releases"`
+	Screenshots     []Screenshot `json:"screenshots"`
+}
+
+type Screenshot struct {
+	MainFile string `json:"mainfile"`
+}
+
+// Listing is a mod as the mod list returns it: no releases, but a summary.
+type Listing struct {
+	ModID          int      `json:"modid"`
+	Name           string   `json:"name"`
+	Summary        string   `json:"summary"`
+	ModIDStrs      []string `json:"modidstrs"`
+	Author         string   `json:"author"`
+	URLAlias       string   `json:"urlalias"`
+	Side           string   `json:"side"`
+	Type           string   `json:"type"`
+	Logo           string   `json:"logo"` // empty if the mod has none
+	Tags           []string `json:"tags"`
+	Downloads      int      `json:"downloads"`
+	Follows        int      `json:"follows"`
+	TrendingPoints int      `json:"trendingpoints"`
+	LastReleased   string   `json:"lastreleased"`
+}
+
+// PageURL is the mod's page on the mod DB.
+func PageURL(base string, id int, alias string) string {
+	if alias != "" {
+		return base + "/" + alias
+	}
+	return fmt.Sprintf("%s/show/mod/%d", base, id)
 }
 
 type Release struct {
@@ -95,21 +140,22 @@ func (c *Client) GetMod(ctx context.Context, ref string) (*Mod, error) {
 	return resp.Mod, nil
 }
 
+// GameVersion is a game version tag. Filters take its TagID.
+type GameVersion struct {
+	TagID int64  `json:"tagid"`
+	Name  string `json:"name"`
+}
+
 // GameVersions returns every game version known to the mod DB, sorted ascending.
-func (c *Client) GameVersions(ctx context.Context) ([]string, error) {
+func (c *Client) GameVersions(ctx context.Context) ([]GameVersion, error) {
 	var resp struct {
-		GameVersions []struct {
-			Name string `json:"name"`
-		} `json:"gameversions"`
+		GameVersions []GameVersion `json:"gameversions"`
 	}
 	if err := c.get(ctx, "/api/gameversions", &resp); err != nil {
 		return nil, err
 	}
-	out := make([]string, 0, len(resp.GameVersions))
-	for _, g := range resp.GameVersions {
-		out = append(out, g.Name)
-	}
-	sort.Slice(out, func(i, j int) bool { return vsver.Compare(out[i], out[j]) < 0 })
+	out := resp.GameVersions
+	sort.Slice(out, func(i, j int) bool { return vsver.Compare(out[i].Name, out[j].Name) < 0 })
 	return out, nil
 }
 
@@ -120,11 +166,57 @@ func (c *Client) LatestStableGame(ctx context.Context) (string, error) {
 		return "", err
 	}
 	for i := len(vs) - 1; i >= 0; i-- {
-		if !vsver.IsPrerelease(vs[i]) {
-			return vs[i], nil
+		if !vsver.IsPrerelease(vs[i].Name) {
+			return vs[i].Name, nil
 		}
 	}
 	return "", errors.New("no stable game version found")
+}
+
+// Mods lists every mod on the mod DB, most downloaded first. With a game
+// version, only mods with a release tagged exactly for it are listed.
+func (c *Client) Mods(ctx context.Context, game string) ([]Listing, error) {
+	q := url.Values{"orderby": {"downloads"}}
+	if game != "" {
+		vs, err := c.GameVersions(ctx)
+		if err != nil {
+			return nil, err
+		}
+		i := slices.IndexFunc(vs, func(g GameVersion) bool { return vsver.Compare(g.Name, game) == 0 })
+		if i < 0 {
+			return nil, fmt.Errorf("the mod db doesn't know game version %s", game)
+		}
+		q.Set("gv", strconv.FormatInt(vs[i].TagID, 10))
+	}
+	var resp struct {
+		Mods []Listing `json:"mods"`
+	}
+	if err := c.get(ctx, "/api/mods?"+q.Encode(), &resp); err != nil {
+		return nil, err
+	}
+	return resp.Mods, nil
+}
+
+// Fetch downloads a file the API linked to, such as a logo, up to limit bytes.
+func (c *Client) Fetch(ctx context.Context, link string, limit int64) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, link, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", c.UserAgent)
+	res, err := c.HTTP.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("GET %s: %s", link, res.Status)
+	}
+	b, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
+	if err == nil && int64(len(b)) > limit {
+		err = fmt.Errorf("GET %s: larger than %d bytes", link, limit)
+	}
+	return b, err
 }
 
 func (c *Client) get(ctx context.Context, path string, out any) error {
