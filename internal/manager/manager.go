@@ -42,7 +42,8 @@ func New(cfg config.Config) *Manager {
 
 func (m *Manager) Lock() (*lock.File, error) { return lock.Load(m.Cfg.LockFile) }
 
-func (m *Manager) policy() moddb.Policy {
+// Policy is how releases are chosen.
+func (m *Manager) Policy() moddb.Policy {
 	return moddb.Policy{AllowPrerelease: m.Cfg.AllowPrerelease, AllowMinorFallback: m.Cfg.AllowMinorFallback}
 }
 
@@ -85,7 +86,7 @@ func (m *Manager) PlanFor(ctx context.Context, intents []*lock.Mod, upgrade bool
 		return nil, err
 	}
 	res, err := m.Resolver.Resolve(ctx, intents, old, resolve.Options{
-		Game: game, Policy: m.policy(), Upgrade: upgrade, Fresh: fresh,
+		Game: game, Policy: m.Policy(), Upgrade: upgrade, Fresh: fresh,
 	})
 	if err != nil {
 		return nil, err
@@ -331,6 +332,7 @@ type Status struct {
 	Level     moddb.Level // how well Available fits
 	Newer     string      // a newer prerelease that policy skipped
 	Note      string
+	Mod       *moddb.Mod // the mod DB's entry; nil for mods not from it
 }
 
 type Report struct {
@@ -359,6 +361,7 @@ func (m *Manager) Check(ctx context.Context, game string) (*Report, error) {
 		if err != nil {
 			return nil, err
 		}
+		st.Mod = dbm
 		if mod.Pin != "" {
 			st.Note = "pinned to " + mod.Pin
 			if rel := moddb.FindRelease(dbm, mod.Pin, 0); rel != nil && rel.HasTag(game) {
@@ -370,7 +373,7 @@ func (m *Manager) Check(ctx context.Context, game string) (*Report, error) {
 			rep.Statuses = append(rep.Statuses, st)
 			continue
 		}
-		p := m.policy()
+		p := m.Policy()
 		p.AllowPrerelease = p.AllowPrerelease || mod.AllowPrerelease || vsver.IsPrerelease(mod.Version)
 		c := moddb.Best(dbm, game, p)
 		st.Level = c.Level
