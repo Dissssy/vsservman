@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"vsservman/internal/vsver"
+	"github.com/Dissssy/vsservman/internal/vsver"
 )
 
 const DefaultBaseURL = "https://mods.vintagestory.at"

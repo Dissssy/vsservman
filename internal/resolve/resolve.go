@@ -10,11 +10,11 @@ import (
 	"strconv"
 	"strings"
 
-	"vsservman/internal/lock"
-	"vsservman/internal/moddb"
-	"vsservman/internal/modinfo"
-	"vsservman/internal/store"
-	"vsservman/internal/vsver"
+	"github.com/Dissssy/vsservman/internal/lock"
+	"github.com/Dissssy/vsservman/internal/moddb"
+	"github.com/Dissssy/vsservman/internal/modinfo"
+	"github.com/Dissssy/vsservman/internal/store"
+	"github.com/Dissssy/vsservman/internal/vsver"
 )
 
 type ModDB interface {

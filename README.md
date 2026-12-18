@@ -3,6 +3,12 @@
 Manages mods for a Vintage Story server hosted on Pelican, from the CLI (and later a TUI and a daemon).
 
 ```
+go install github.com/Dissssy/vsservman/cmd/vsm@latest
+```
+
+This needs Go 1.27.5 or newer.
+
+```
 vsm init                          # write /etc/vsm/vsm.toml (or -c / $VSM_CONFIG)
 vsm add carryon                   # by slug
 vsm add carryon@1.14.3            # pinned

@@ -1,4 +1,4 @@
-module vsservman
+module github.com/Dissssy/vsservman
 
 go 1.27.5
 

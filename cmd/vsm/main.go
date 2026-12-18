@@ -13,9 +13,9 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"vsservman/internal/config"
-	"vsservman/internal/manager"
-	"vsservman/internal/moddb"
+	"github.com/Dissssy/vsservman/internal/config"
+	"github.com/Dissssy/vsservman/internal/manager"
+	"github.com/Dissssy/vsservman/internal/moddb"
 )
 
 func main() {
