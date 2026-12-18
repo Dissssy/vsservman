@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strconv"
+	"strings"
 )
 
 const (
@@ -116,4 +117,16 @@ func (f *File) Find(ref string) *Mod {
 		}
 	}
 	return nil
+}
+
+// Why says why the mod is installed: "explicit" or "dep of a, b", plus a pin.
+func (m *Mod) Why() string {
+	why := "explicit"
+	if !m.Explicit {
+		why = "dep of " + strings.Join(m.RequiredBy, ", ")
+	}
+	if m.Pin != "" {
+		why += " (pinned)"
+	}
+	return why
 }

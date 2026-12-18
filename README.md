@@ -1,6 +1,6 @@
 # vsm — Vintage Story server manager
 
-Manages mods for a Vintage Story server hosted on Pelican, from the CLI (and later a TUI and a daemon).
+Manages mods for a Vintage Story server hosted on Pelican, from a TUI or the CLI (and later a daemon).
 
 ```
 go install github.com/Dissssy/vsservman/cmd/vsm@latest
@@ -8,8 +8,14 @@ go install github.com/Dissssy/vsservman/cmd/vsm@latest
 
 This needs Go 1.27.5 or newer.
 
+Run `vsm` with no command for the interactive interface. On first run it asks for the settings
+and writes the config; afterwards it lists the installed mods with what the mod DB has for your
+game version, and lets you add, remove, update and sync them, edit the config, and check whether
+every mod supports another game version. Every change is shown as a plan before it is applied.
+
 ```
-vsm init                          # write /etc/vsm/vsm.toml (or -c / $VSM_CONFIG)
+vsm                               # interactive interface
+vsm init                          # write a commented example /etc/vsm/vsm.toml (or -c / $VSM_CONFIG)
 vsm add carryon                   # by slug
 vsm add carryon@1.14.3            # pinned
 vsm add carryon --pre             # allow dev/pre/rc releases for this mod
@@ -43,6 +49,6 @@ vsm check [1.23.0|latest]         # does every mod have a release for that game 
 - [ ] Notifications: Discord webhook and Home Assistant (instant crash alerts, and a scheduled digest of
       outdated mods / "all mods now support game X")
 - [ ] Daemon mode and scheduling
-- [ ] Bubble Tea TUI
+- [x] Bubble Tea TUI: setup, mods, plans, game version check
 - [ ] Client-side mods: track them and publish a modpack list, maybe serve them through a companion mod
 - [ ] Store garbage collection, `vsm rollback`
