@@ -15,6 +15,7 @@ import (
 	"github.com/Dissssy/vsservman/internal/lock"
 	"github.com/Dissssy/vsservman/internal/moddb"
 	"github.com/Dissssy/vsservman/internal/modinfo"
+	"github.com/Dissssy/vsservman/internal/pelican"
 	"github.com/Dissssy/vsservman/internal/resolve"
 	"github.com/Dissssy/vsservman/internal/store"
 	"github.com/Dissssy/vsservman/internal/vsver"
@@ -25,13 +26,18 @@ type Manager struct {
 	DB       *moddb.Client
 	Store    *store.Store
 	Resolver *resolve.Resolver
+	Pelican  *pelican.Client
 }
 
 func New(cfg config.Config) *Manager {
 	db := moddb.New()
 	st := store.New(cfg.StoreDir)
 	st.UID, st.GID = cfg.FileUID, cfg.FileGID
-	return &Manager{Cfg: cfg, DB: db, Store: st, Resolver: &resolve.Resolver{DB: db, Store: st}}
+	return &Manager{
+		Cfg: cfg, DB: db, Store: st,
+		Resolver: &resolve.Resolver{DB: db, Store: st},
+		Pelican:  pelican.New(cfg.PelicanURL, cfg.PelicanKey, cfg.PelicanServer),
+	}
 }
 
 func (m *Manager) Lock() (*lock.File, error) { return lock.Load(m.Cfg.LockFile) }
@@ -74,8 +80,12 @@ func (m *Manager) PlanFor(ctx context.Context, intents []*lock.Mod, upgrade bool
 	if err != nil {
 		return nil, err
 	}
+	game, err := m.GameVersion(ctx)
+	if err != nil {
+		return nil, err
+	}
 	res, err := m.Resolver.Resolve(ctx, intents, old, resolve.Options{
-		Game: m.Cfg.GameVersion, Policy: m.policy(), Upgrade: upgrade, Fresh: fresh,
+		Game: game, Policy: m.policy(), Upgrade: upgrade, Fresh: fresh,
 	})
 	if err != nil {
 		return nil, err

@@ -2,6 +2,7 @@ package tui
 
 import (
 	"errors"
+	"net/url"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -17,7 +18,8 @@ import (
 // openSetup edits cfg and saves it to the config path. Leaving the form on
 // first run (no valid config yet) quits, since there is nothing to manage.
 func (m *Model) openSetup(cfg config.Config) tea.Cmd {
-	modsDir, storeDir, lockFile, game := cfg.ModsDir, cfg.StoreDir, cfg.LockFile, cfg.GameVersion
+	modsDir, storeDir, lockFile := cfg.ModsDir, cfg.StoreDir, cfg.LockFile
+	panel, key, server := cfg.PelicanURL, cfg.PelicanKey, cfg.PelicanServer
 	pre, fuzzy := cfg.AllowPrerelease, cfg.AllowMinorFallback
 	uid, gid := strconv.Itoa(cfg.FileUID), strconv.Itoa(cfg.FileGID)
 
@@ -44,10 +46,23 @@ func (m *Model) openSetup(cfg config.Config) tea.Cmd {
 		),
 		huh.NewGroup(
 			huh.NewInput().
-				Title("Game version").
-				Description("The version mods are resolved against, e.g. 1.22.7").
-				Value(&game).
-				Validate(gameVersion),
+				Title("Pelican panel URL").
+				Description("e.g. https://panel.example.com").
+				Value(&panel).
+				Validate(httpURL),
+			huh.NewInput().
+				Title("Pelican client API key").
+				Description("From Account > API Keys in the panel.").
+				EchoMode(huh.EchoModePassword).
+				Value(&key).
+				Validate(required),
+			huh.NewInput().
+				Title("Server identifier").
+				Description("The short id in the server's panel URL, or its UUID.\nvsm reads the game version from its RELEASE_VERSION variable.").
+				Value(&server).
+				Validate(required),
+		),
+		huh.NewGroup(
 			huh.NewConfirm().
 				Title("Allow prerelease mods by default?").
 				Description("dev/pre/rc releases; you can also opt in per mod").
@@ -73,7 +88,7 @@ func (m *Model) openSetup(cfg config.Config) tea.Cmd {
 	submit := func() tea.Cmd {
 		c := cfg
 		c.ModsDir, c.StoreDir, c.LockFile = cleanPath(modsDir), cleanPath(storeDir), cleanPath(lockFile)
-		c.GameVersion = strings.TrimSpace(game)
+		c.PelicanURL, c.PelicanKey, c.PelicanServer = strings.TrimRight(strings.TrimSpace(panel), "/"), strings.TrimSpace(key), strings.TrimSpace(server)
 		c.AllowPrerelease, c.AllowMinorFallback = pre, fuzzy
 		c.FileUID, _ = strconv.Atoi(strings.TrimSpace(uid))
 		c.FileGID, _ = strconv.Atoi(strings.TrimSpace(gid))
@@ -104,6 +119,21 @@ func absPath(s string) error {
 func gameVersion(s string) error {
 	if !vsver.Parse(s).Valid() {
 		return errors.New("not a version like 1.22.7")
+	}
+	return nil
+}
+
+func httpURL(s string) error {
+	u, err := url.Parse(strings.TrimSpace(s))
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+		return errors.New("must be a URL like https://panel.example.com")
+	}
+	return nil
+}
+
+func required(s string) error {
+	if strings.TrimSpace(s) == "" {
+		return errors.New("required")
 	}
 	return nil
 }

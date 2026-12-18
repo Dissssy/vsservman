@@ -22,8 +22,9 @@ type modsView struct {
 	unmanaged []string
 	status    map[string]manager.Status
 	checking  bool
-	checkErr  error // the last background check failed
-	gen       int   // bumped by each refresh; older checks are dropped
+	checkErr  error  // the last background check failed
+	game      string // the server's game version, from the last check
+	gen       int    // bumped by each refresh; older checks are dropped
 	width     int
 }
 
@@ -65,14 +66,16 @@ func (m *Model) refresh() tea.Cmd {
 	m.mods.lock, m.mods.unmanaged = l, un
 	m.mods.status = map[string]manager.Status{}
 	m.mods.gen++
-	m.mods.checking, m.mods.checkErr = len(l.Mods) > 0, nil
+	m.mods.checking, m.mods.checkErr = true, nil
 	m.mods.setRows()
-	if !m.mods.checking {
-		return nil
-	}
 	mgr, gen := m.mgr, m.mods.gen
 	return tea.Batch(m.spin.Tick, func() tea.Msg {
-		rep, err := mgr.Check(context.Background(), mgr.Cfg.GameVersion)
+		ctx := context.Background()
+		game, err := mgr.GameVersion(ctx)
+		if err != nil {
+			return statusMsg{gen: gen, err: err}
+		}
+		rep, err := mgr.Check(ctx, game)
 		return statusMsg{gen: gen, report: rep, err: err}
 	})
 }
@@ -83,6 +86,7 @@ func (v *modsView) setStatus(msg statusMsg) {
 	}
 	v.checking, v.checkErr = false, msg.err
 	if msg.err == nil {
+		v.game = msg.report.Game
 		for _, s := range msg.report.Statuses {
 			v.status[s.ModID] = s
 		}
