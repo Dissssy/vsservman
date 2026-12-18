@@ -19,9 +19,12 @@ type Config struct {
 	StoreDir string `toml:"store_dir"`
 	LockFile string `toml:"lock_file"`
 
-	// Game version to resolve mods against until Pelican integration can
-	// read it from the server.
-	GameVersion string `toml:"game_version"`
+	// The Pelican panel and the server on it. The game version is read from
+	// the server's RELEASE_VERSION startup variable. The key is a client API
+	// key; it may reach other servers, but vsm only touches PelicanServer.
+	PelicanURL    string `toml:"pelican_url"`
+	PelicanKey    string `toml:"pelican_key"`
+	PelicanServer string `toml:"pelican_server"` // identifier (short id) or UUID
 
 	AllowPrerelease    bool `toml:"allow_prerelease"`
 	AllowMinorFallback bool `toml:"allow_minor_fallback"`
@@ -83,13 +86,18 @@ func (c Config) Validate() error {
 		return errors.New("store_dir is required")
 	case c.LockFile == "":
 		return errors.New("lock_file is required")
-	case c.GameVersion == "":
-		return errors.New("game_version is required")
+	case c.PelicanURL == "":
+		return errors.New("pelican_url is required")
+	case c.PelicanKey == "":
+		return errors.New("pelican_key is required")
+	case c.PelicanServer == "":
+		return errors.New("pelican_server is required")
 	}
 	return nil
 }
 
-// Save writes c to path atomically, creating its directory.
+// Save writes c to path atomically, creating its directory. The file is
+// readable by its owner only, since it holds the API key.
 func Save(path string, c Config) error {
 	var buf bytes.Buffer
 	buf.WriteString("# vsm configuration (written by vsm; `vsm init` shows a commented example)\n\n")
@@ -100,7 +108,7 @@ func Save(path string, c Config) error {
 		return err
 	}
 	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, buf.Bytes(), 0o644); err != nil {
+	if err := os.WriteFile(tmp, buf.Bytes(), 0o600); err != nil {
 		return err
 	}
 	return os.Rename(tmp, path)
@@ -115,8 +123,12 @@ mods_dir = "/var/lib/pelican/volumes/SERVER-UUID/data/Mods"
 store_dir = "/var/lib/vsm/store"
 lock_file = "/var/lib/vsm/vsm.lock.json"
 
-# Game version mods are resolved against.
-game_version = "1.22.7"
+# The Pelican panel, a client API key (Account > API Keys) and the server's
+# identifier (the short id in its panel URL) or UUID. vsm reads the game
+# version from the server's RELEASE_VERSION startup variable.
+pelican_url = "https://panel.example.com"
+pelican_key = "pacc_..."
+pelican_server = "SERVER-ID"
 
 # Accept dev/pre/rc mod releases by default (can also be opted in per mod).
 allow_prerelease = false

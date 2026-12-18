@@ -9,8 +9,9 @@ go install github.com/Dissssy/vsservman/cmd/vsm@latest
 This needs Go 1.27.5 or newer.
 
 Run `vsm` with no command for the interactive interface. On first run it asks for the settings
-and writes the config; afterwards it lists the installed mods with what the mod DB has for your
-game version, and lets you add, remove, update and sync them, edit the config, and check whether
+(including the Pelican panel URL, a client API key and the server's identifier) and writes the
+config, readable by root only since it holds the key. Afterwards it lists the installed mods with
+what the mod DB has for the server's game version, and lets you add, remove, update and sync them, edit the config, and check whether
 every mod supports another game version. Every change is shown as a plan before it is applied.
 
 ```
@@ -24,12 +25,28 @@ vsm add https://example.com/some-mod.zip
 vsm remove carryon                # also prunes dependencies nothing else needs
 vsm list | outdated | update | sync
 vsm check [1.23.0|latest]         # does every mod have a release for that game version?
+
+vsm server status                 # state, uptime, RELEASE_VERSION, branch, image
+vsm server start | restart        # power on and follow the console until the server is up
+vsm server stop | kill
+vsm server console                # follow the console; typed lines are sent as commands
+vsm server backups                # list
+vsm server backup [name]          # back up and wait for it
+vsm server restore <backup-uuid>  # wipe and restore (server must be stopped)
+vsm server vars                   # startup variables
+vsm server set RELEASE_VERSION 1.22.7
+vsm server image ["Dotnet 8"]     # list the egg's images, or switch
+vsm server reinstall              # rerun the egg's install script (data/ is kept)
 ```
 
 `add`, `remove` and `update` print a plan first and take `--dry-run` / `--yes`.
 
 ## How it works
 
+- **Game version**: read from the server's `RELEASE_VERSION` startup variable on Pelican (official
+  Vintage Story egg). It must be an exact version, not `latest`, so vsm knows what is installed.
+- **Pelican**: vsm uses the panel's client API with `pelican_key`. The key may reach other servers
+  (an admin's key does); vsm only ever addresses `pelican_server`.
 - **Store** (`store_dir`): every downloaded zip, keyed by mod DB file id, kept for rollback.
   The zips are hard-linked into `mods_dir`, not symlinked, because the server's container can't see host paths.
   If the store and the volume are on different filesystems, the files are copied instead.
@@ -43,7 +60,7 @@ vsm check [1.23.0|latest]         # does every mod have a release for that game 
 
 ## Roadmap
 
-- [ ] Pelican client API: power, console websocket, backups, startup variable for the game version
+- [x] Pelican client API: power, console websocket, backups, startup variables, image, reinstall
 - [ ] Game update flow (TUI): check, back up, stop, set the version or reinstall, swap mods, start, watch the console
 - [ ] On an unclean start: restore the snapshot, mark the release *dirty*, notify
 - [ ] Notifications: Discord webhook and Home Assistant (instant crash alerts, and a scheduled digest of

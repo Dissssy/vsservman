@@ -331,7 +331,11 @@ func (m *Model) header() string {
 	if m.mgr == nil {
 		return h + dimStyle.Render("  setup · "+m.cfgPath)
 	}
-	return h + dimStyle.Render("  game "+m.mgr.Cfg.GameVersion+" · "+m.mgr.Cfg.ModsDir)
+	game := m.mods.game
+	if game == "" {
+		game = "?"
+	}
+	return h + dimStyle.Render("  game "+game+" · "+m.mgr.Cfg.ModsDir)
 }
 
 func (m *Model) statusLine() string {
@@ -347,9 +351,9 @@ func (m *Model) statusLine() string {
 	case m.notice != "":
 		return noticeStyle.Render(m.notice)
 	case m.mode == modeMods && m.mods.checking:
-		return m.spin.View() + dimStyle.Render(" checking the mod db for updates…")
+		return m.spin.View() + dimStyle.Render(" checking the server and the mod db…")
 	case m.mode == modeMods && m.mods.checkErr != nil:
-		return warnStyle.Render("couldn't check the mod db for updates: " + m.mods.checkErr.Error())
+		return warnStyle.Render("couldn't check for updates: " + m.mods.checkErr.Error())
 	}
 	return ""
 }

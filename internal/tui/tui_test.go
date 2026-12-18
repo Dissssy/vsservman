@@ -59,6 +59,28 @@ func (f *fakeDB) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// fakePanel serves the Pelican startup variables of server "vs", whose
+// RELEASE_VERSION is game.
+func fakePanel(t *testing.T, game string) string {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/client/servers/vs/startup" || r.Header.Get("Authorization") != "Bearer key" {
+			http.NotFound(w, r)
+			return
+		}
+		fmt.Fprintf(w, `{"object":"list","data":[{"object":"egg_variable","attributes":{"env_variable":"RELEASE_VERSION","default_value":"latest","server_value":%q}}],"meta":{}}`, game)
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+// testConfig is a complete config in dir for a server running game.
+func testConfig(t *testing.T, dir, game string) config.Config {
+	cfg := config.Default()
+	cfg.ModsDir, cfg.StoreDir, cfg.LockFile = filepath.Join(dir, "Mods"), filepath.Join(dir, "store"), filepath.Join(dir, "lock.json")
+	cfg.PelicanURL, cfg.PelicanKey, cfg.PelicanServer = fakePanel(t, game), "key", "vs"
+	return cfg
+}
+
 // release publishes version of a mod for game, depending on deps.
 func (f *fakeDB) release(t *testing.T, dbID int, modID, version, game string, deps map[string]string) {
 	f.mu.Lock()
@@ -200,21 +222,46 @@ func TestFirstRunSetupWritesConfig(t *testing.T) {
 	h.keys(filepath.Join(dir, "Mods"), "enter",
 		"ctrl+u", filepath.Join(dir, "store"), "enter",
 		"ctrl+u", filepath.Join(dir, "lock.json"), "enter")
-	h.expect("Game version")
+	panel := fakePanel(t, "1.21.6")
+	h.expect("Pelican panel URL")
 	h.keys("nope", "enter")
-	h.expect("not a version")
-	h.keys("ctrl+u", "1.21.6", "enter", "enter", "enter") // keep both confirm defaults
+	h.expect("must be a URL")
+	h.keys("ctrl+u", panel+"/", "enter", "key", "enter", "vs", "enter")
+	h.keys("enter", "enter") // keep both confirm defaults
 	h.expect("Owner uid")
 	h.keys("enter", "enter")
 
 	h.expect("No mods installed yet")
+	h.expect("game 1.21.6")
 	cfg, err := config.Load(cfgPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.ModsDir != filepath.Join(dir, "Mods") || cfg.GameVersion != "1.21.6" || cfg.FileUID != -1 || !cfg.AllowMinorFallback {
+	if cfg.ModsDir != filepath.Join(dir, "Mods") || cfg.PelicanURL != panel || cfg.PelicanKey != "key" || cfg.FileUID != -1 || !cfg.AllowMinorFallback {
 		t.Fatalf("saved config: %+v", cfg)
 	}
+	if fi, err := os.Stat(cfgPath); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("config file mode: %v %v", fi.Mode(), err)
+	}
+}
+
+func TestLatestReleaseVersionIsRefused(t *testing.T) {
+	db := newFakeDB(t)
+	db.release(t, 1, "carryon", "1.0.0", "1.21.6", nil)
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "vsm.toml")
+	if err := config.Save(cfgPath, testConfig(t, dir, "latest")); err != nil {
+		t.Fatal(err)
+	}
+	m, err := New(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.mgr.DB.BaseURL = db.srv.URL
+	h := newHarness(t, m)
+	h.expect(`RELEASE_VERSION is "latest"`)
+	h.keys("a", "carryon", "enter", "enter")
+	h.expect(`RELEASE_VERSION is "latest"`)
 }
 
 func TestLeavingFirstRunSetupQuits(t *testing.T) {
@@ -235,8 +282,7 @@ func TestAddUpdateRemove(t *testing.T) {
 	db.release(t, 1, "carryon", "1.0.0", "1.21.6", map[string]string{"game": "", "lib": "1.0.0"})
 
 	dir := t.TempDir()
-	cfg := config.Default()
-	cfg.ModsDir, cfg.StoreDir, cfg.LockFile, cfg.GameVersion = filepath.Join(dir, "Mods"), filepath.Join(dir, "store"), filepath.Join(dir, "lock.json"), "1.21.6"
+	cfg := testConfig(t, dir, "1.21.6")
 	cfgPath := filepath.Join(dir, "vsm.toml")
 	if err := config.Save(cfgPath, cfg); err != nil {
 		t.Fatal(err)
@@ -293,8 +339,7 @@ func TestCheckGameVersion(t *testing.T) {
 	db.release(t, 1, "carryon", "1.0.0", "1.21.6", nil)
 
 	dir := t.TempDir()
-	cfg := config.Default()
-	cfg.ModsDir, cfg.StoreDir, cfg.LockFile, cfg.GameVersion = filepath.Join(dir, "Mods"), filepath.Join(dir, "store"), filepath.Join(dir, "lock.json"), "1.21.6"
+	cfg := testConfig(t, dir, "1.21.6")
 	cfgPath := filepath.Join(dir, "vsm.toml")
 	if err := config.Save(cfgPath, cfg); err != nil {
 		t.Fatal(err)

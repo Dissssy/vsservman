@@ -63,10 +63,10 @@ func root() *cobra.Command {
 			if err := os.MkdirAll(dirOf(cfgPath), 0o755); err != nil {
 				return err
 			}
-			if err := os.WriteFile(cfgPath, []byte(config.Example), 0o644); err != nil {
+			if err := os.WriteFile(cfgPath, []byte(config.Example), 0o600); err != nil {
 				return err
 			}
-			fmt.Println("wrote", cfgPath, "- edit mods_dir and game_version before use")
+			fmt.Println("wrote", cfgPath, "- edit mods_dir and the pelican_* settings before use")
 			return nil
 		},
 	})
@@ -163,7 +163,11 @@ func root() *cobra.Command {
 		Short:   "Show mods with newer releases for the current game version",
 		PreRunE: load,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			rep, err := mgr.Check(cmd.Context(), mgr.Cfg.GameVersion)
+			game, err := mgr.GameVersion(cmd.Context())
+			if err != nil {
+				return err
+			}
+			rep, err := mgr.Check(cmd.Context(), game)
 			if err != nil {
 				return err
 			}
@@ -171,6 +175,8 @@ func root() *cobra.Command {
 			return nil
 		},
 	})
+
+	r.AddCommand(serverCmd(load, &mgr))
 
 	r.AddCommand(&cobra.Command{
 		Use:     "check [game-version|latest]",
