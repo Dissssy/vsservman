@@ -376,3 +376,26 @@ func (m *Manager) Check(ctx context.Context, game string) (*Report, error) {
 	}
 	return rep, nil
 }
+
+// Describe is the human-readable status of s, e.g. "ok" or
+// "no release for this version (prerelease 2.0.0-rc.1 available)".
+func (s Status) Describe() string {
+	d := s.Level.String()
+	switch {
+	case s.Note != "":
+		d = s.Note
+	case s.Level == moddb.Prerelease && s.Available == "":
+		d = "only a prerelease exists"
+	case s.Level == moddb.None:
+		d = "no release for this version"
+	}
+	if s.Newer != "" {
+		d += fmt.Sprintf(" (prerelease %s available)", s.Newer)
+	}
+	return d
+}
+
+// Outdated is whether a newer release than the installed one is available.
+func (s Status) Outdated() bool {
+	return (s.Available != "" && s.Available != s.Installed) || s.Newer != ""
+}

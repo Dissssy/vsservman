@@ -111,6 +111,13 @@ func (s *Store) Fetch(ctx context.Context, url, key, filename string) (string, s
 // Link places src into dir as name, replacing any existing file atomically.
 func (s *Store) Link(src, dir, name string) error {
 	dst := filepath.Join(dir, safeName(name))
+	// Already linked: renaming a second link of the same file over it would
+	// do nothing and leave the temporary link behind.
+	if si, err := os.Stat(src); err == nil {
+		if di, err := os.Stat(dst); err == nil && os.SameFile(si, di) {
+			return nil
+		}
+	}
 	tmp := filepath.Join(dir, ".vsm-"+safeName(name))
 	_ = os.Remove(tmp)
 	if err := os.Link(src, tmp); err != nil {

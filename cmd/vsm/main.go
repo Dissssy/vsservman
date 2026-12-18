@@ -15,7 +15,7 @@ import (
 
 	"github.com/Dissssy/vsservman/internal/config"
 	"github.com/Dissssy/vsservman/internal/manager"
-	"github.com/Dissssy/vsservman/internal/moddb"
+	"github.com/Dissssy/vsservman/internal/tui"
 )
 
 func main() {
@@ -43,7 +43,14 @@ func root() *cobra.Command {
 	if defCfg == "" {
 		defCfg = "/etc/vsm/vsm.toml"
 	}
-	r := &cobra.Command{Use: "vsm", Short: "Vintage Story server manager", SilenceUsage: true, SilenceErrors: true}
+	r := &cobra.Command{
+		Use:          "vsm",
+		Short:        "Vintage Story server manager",
+		Long:         "Vintage Story server manager. Run without a command to open the interactive interface.",
+		SilenceUsage: true, SilenceErrors: true,
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error { return tui.Run(cfgPath) },
+	}
 	r.PersistentFlags().StringVarP(&cfgPath, "config", "c", defCfg, "config file ($VSM_CONFIG)")
 
 	r.AddCommand(&cobra.Command{
@@ -130,14 +137,7 @@ func root() *cobra.Command {
 			w := tab()
 			fmt.Fprintln(w, "MOD\tVERSION\tSIDE\tWHY")
 			for _, m := range l.Sorted() {
-				why := "explicit"
-				if !m.Explicit {
-					why = "dep of " + strings.Join(m.RequiredBy, ", ")
-				}
-				if m.Pin != "" {
-					why += " (pinned)"
-				}
-				fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", m.ModID, m.Version, m.Side, why)
+				fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", m.ModID, m.Version, m.Side, m.Why())
 			}
 			w.Flush()
 			un, err := mgr.Unmanaged()
@@ -255,23 +255,11 @@ func printReport(rep *manager.Report, onlyOutdated bool) {
 	fmt.Fprintf(w, "game %s\n\nMOD\tINSTALLED\tAVAILABLE\tSTATUS\n", rep.Game)
 	n := 0
 	for _, s := range rep.Statuses {
-		if onlyOutdated && (s.Available == "" || s.Available == s.Installed) && s.Newer == "" {
+		if onlyOutdated && !s.Outdated() {
 			continue
 		}
 		n++
-		status := s.Level.String()
-		switch {
-		case s.Note != "":
-			status = s.Note
-		case s.Level == moddb.Prerelease && s.Available == "":
-			status = "only a prerelease exists"
-		case s.Level == moddb.None:
-			status = "no release for this version"
-		}
-		if s.Newer != "" {
-			status += fmt.Sprintf(" (prerelease %s available)", s.Newer)
-		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", s.ModID, s.Installed, dash(s.Available), status)
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", s.ModID, s.Installed, dash(s.Available), s.Describe())
 	}
 	w.Flush()
 	if onlyOutdated && n == 0 {

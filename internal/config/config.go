@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -11,7 +12,7 @@ import (
 
 type Config struct {
 	// The server's Mods folder, i.e. inside the Pelican volume:
-	// /var/lib/pelican/volumes/<server-uuid>/data/Mods (exact path depends on the egg).
+	// /var/lib/pelican/volumes/<server-uuid>/data/Mods (official Vintage Story egg).
 	ModsDir string `toml:"mods_dir"`
 	// Where downloaded zips are staged. Keep it on the same filesystem as
 	// ModsDir so installs are hard links rather than copies.
@@ -40,14 +41,29 @@ func Default() Config {
 	}
 }
 
-// Load reads path; relative store/lock paths resolve against the config's dir.
+// Load reads path and checks that the required settings are present.
 func Load(path string) (Config, error) {
-	c := Default()
-	if _, err := toml.DecodeFile(path, &c); err != nil {
+	c, err := Read(path)
+	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return c, fmt.Errorf("no config at %s (create one with `vsm init`)", path)
+			return c, fmt.Errorf("no config at %s (create one with `vsm init` or by running `vsm`)", path)
 		}
 		return c, err
+	}
+	if err := c.Validate(); err != nil {
+		return c, fmt.Errorf("%s: %w", path, err)
+	}
+	return c, nil
+}
+
+// Read decodes path over the defaults without validating it, so a partial
+// config can be completed interactively. Relative store/lock/mods paths
+// resolve against the config's directory. A missing file returns the
+// defaults and an error wrapping os.ErrNotExist.
+func Read(path string) (Config, error) {
+	c := Default()
+	if _, err := toml.DecodeFile(path, &c); err != nil {
+		return Default(), err
 	}
 	base := filepath.Dir(path)
 	for _, p := range []*string{&c.StoreDir, &c.LockFile, &c.ModsDir} {
@@ -55,19 +71,45 @@ func Load(path string) (Config, error) {
 			*p = filepath.Join(base, *p)
 		}
 	}
-	if c.ModsDir == "" {
-		return c, fmt.Errorf("%s: mods_dir is required", path)
-	}
-	if c.GameVersion == "" {
-		return c, fmt.Errorf("%s: game_version is required", path)
-	}
 	return c, nil
+}
+
+// Validate reports the first required setting that is missing.
+func (c Config) Validate() error {
+	switch {
+	case c.ModsDir == "":
+		return errors.New("mods_dir is required")
+	case c.StoreDir == "":
+		return errors.New("store_dir is required")
+	case c.LockFile == "":
+		return errors.New("lock_file is required")
+	case c.GameVersion == "":
+		return errors.New("game_version is required")
+	}
+	return nil
+}
+
+// Save writes c to path atomically, creating its directory.
+func Save(path string, c Config) error {
+	var buf bytes.Buffer
+	buf.WriteString("# vsm configuration (written by vsm; `vsm init` shows a commented example)\n\n")
+	if err := toml.NewEncoder(&buf).Encode(c); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, buf.Bytes(), 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
 }
 
 const Example = `# vsm configuration
 
 # The server's Mods folder inside the Pelican volume.
-mods_dir = "/var/lib/pelican/volumes/SERVER-UUID/Mods"
+mods_dir = "/var/lib/pelican/volumes/SERVER-UUID/data/Mods"
 
 # Staging area for downloaded zips. Same filesystem as mods_dir => hard links.
 store_dir = "/var/lib/vsm/store"

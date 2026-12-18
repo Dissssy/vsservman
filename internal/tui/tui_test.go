@@ -1,0 +1,319 @@
+package tui
+
+import (
+	"archive/zip"
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"charm.land/bubbles/v2/spinner"
+	tea "charm.land/bubbletea/v2"
+
+	"github.com/Dissssy/vsservman/internal/config"
+	"github.com/Dissssy/vsservman/internal/lock"
+	"github.com/Dissssy/vsservman/internal/moddb"
+)
+
+// fakeDB serves the parts of the mod DB API vsm uses, with zips built on
+// the fly so the resolver can read their modinfo.json.
+type fakeDB struct {
+	mu   sync.Mutex
+	srv  *httptest.Server
+	mods map[string]*moddb.Mod // by url alias and by numeric id
+	zips map[string][]byte     // by file name
+}
+
+func newFakeDB(t *testing.T) *fakeDB {
+	f := &fakeDB{mods: map[string]*moddb.Mod{}, zips: map[string][]byte{}}
+	f.srv = httptest.NewServer(http.HandlerFunc(f.serve))
+	t.Cleanup(f.srv.Close)
+	return f
+}
+
+func (f *fakeDB) serve(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	switch {
+	case r.URL.Path == "/api/gameversions":
+		json.NewEncoder(w).Encode(map[string]any{"gameversions": []map[string]string{{"name": "1.21.6"}, {"name": "1.22.0"}}})
+	case strings.HasPrefix(r.URL.Path, "/api/mod/"):
+		mod := f.mods[strings.TrimPrefix(r.URL.Path, "/api/mod/")]
+		if mod == nil {
+			json.NewEncoder(w).Encode(map[string]any{"statuscode": "404"})
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]any{"statuscode": "200", "mod": mod})
+	case strings.HasPrefix(r.URL.Path, "/files/"):
+		w.Write(f.zips[strings.TrimPrefix(r.URL.Path, "/files/")])
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+// release publishes version of a mod for game, depending on deps.
+func (f *fakeDB) release(t *testing.T, dbID int, modID, version, game string, deps map[string]string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	mod := f.mods[modID]
+	if mod == nil {
+		mod = &moddb.Mod{ModID: dbID, Name: modID, URLAlias: modID, Side: "both"}
+		f.mods[modID], f.mods[fmt.Sprint(dbID)] = mod, mod
+	}
+	name := fmt.Sprintf("%s-%s.zip", modID, version)
+	info, _ := json.Marshal(map[string]any{"type": "code", "modid": modID, "name": modID, "version": version, "dependencies": deps})
+	var buf bytes.Buffer
+	z := zip.NewWriter(&buf)
+	w, _ := z.Create("modinfo.json")
+	w.Write(info)
+	if err := z.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f.zips[name] = buf.Bytes()
+	mod.Releases = append([]moddb.Release{{
+		FileID: dbID*100 + len(mod.Releases), Filename: name, MainFile: f.srv.URL + "/files/" + name,
+		Tags: []string{game}, ModIDStr: modID, ModVersion: version,
+	}}, mod.Releases...)
+}
+
+// harness drives a Model the way tea.Program would, synchronously.
+type harness struct {
+	t    *testing.T
+	m    *Model
+	quit bool
+}
+
+func newHarness(t *testing.T, m *Model) *harness {
+	h := &harness{t: t, m: m}
+	h.run(m.Init())
+	h.send(tea.WindowSizeMsg{Width: 120, Height: 30})
+	return h
+}
+
+func (h *harness) send(msg tea.Msg) {
+	_, cmd := h.m.Update(msg)
+	h.run(cmd)
+}
+
+// run executes cmd and everything it leads to. Commands that don't finish
+// quickly are timers (cursor blink, spinner frames) and are dropped.
+func (h *harness) run(cmd tea.Cmd) {
+	queue := []tea.Cmd{cmd}
+	for steps := 0; len(queue) > 0; steps++ {
+		if steps > 2000 {
+			h.t.Fatal("commands did not settle")
+		}
+		c := queue[0]
+		queue = queue[1:]
+		if c == nil {
+			continue
+		}
+		done := make(chan tea.Msg, 1)
+		go func() { done <- c() }()
+		var msg tea.Msg
+		select {
+		case msg = <-done:
+		case <-time.After(100 * time.Millisecond):
+			continue
+		}
+		switch msg := msg.(type) {
+		case nil, spinner.TickMsg:
+			continue
+		case tea.QuitMsg:
+			h.quit = true
+			continue
+		case tea.BatchMsg:
+			queue = append(queue, msg...)
+			continue
+		}
+		if v := reflect.ValueOf(msg); v.Kind() == reflect.Slice && v.Type().Elem() == reflect.TypeFor[tea.Cmd]() {
+			for i := range v.Len() {
+				queue = append(queue, v.Index(i).Interface().(tea.Cmd))
+			}
+			continue
+		}
+		_, next := h.m.Update(msg)
+		queue = append(queue, next)
+	}
+}
+
+// keys presses single keys and named keys, and pastes longer text.
+func (h *harness) keys(ks ...string) {
+	for _, k := range ks {
+		switch k {
+		case "enter":
+			h.send(tea.KeyPressMsg{Code: tea.KeyEnter})
+		case "esc":
+			h.send(tea.KeyPressMsg{Code: tea.KeyEscape})
+		case "ctrl+u":
+			h.send(tea.KeyPressMsg{Code: 'u', Mod: tea.ModCtrl})
+		default:
+			if r := []rune(k); len(r) == 1 {
+				h.send(tea.KeyPressMsg{Code: r[0], Text: k})
+			} else {
+				h.send(tea.PasteMsg{Content: k})
+			}
+		}
+	}
+}
+
+func (h *harness) screen() string { return h.m.View().Content }
+
+func (h *harness) expect(s string) {
+	h.t.Helper()
+	if !strings.Contains(h.screen(), s) {
+		h.t.Fatalf("screen does not contain %q:\n%s", s, h.screen())
+	}
+}
+
+func modsIn(t *testing.T, dir string) []string {
+	t.Helper()
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, e := range ents {
+		out = append(out, e.Name())
+	}
+	return out
+}
+
+func TestFirstRunSetupWritesConfig(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "etc", "vsm.toml")
+	m, err := New(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newHarness(t, m)
+	h.expect("Mods folder")
+
+	h.keys(filepath.Join(dir, "Mods"), "enter",
+		"ctrl+u", filepath.Join(dir, "store"), "enter",
+		"ctrl+u", filepath.Join(dir, "lock.json"), "enter")
+	h.expect("Game version")
+	h.keys("nope", "enter")
+	h.expect("not a version")
+	h.keys("ctrl+u", "1.21.6", "enter", "enter", "enter") // keep both confirm defaults
+	h.expect("Owner uid")
+	h.keys("enter", "enter")
+
+	h.expect("No mods installed yet")
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.ModsDir != filepath.Join(dir, "Mods") || cfg.GameVersion != "1.21.6" || cfg.FileUID != -1 || !cfg.AllowMinorFallback {
+		t.Fatalf("saved config: %+v", cfg)
+	}
+}
+
+func TestLeavingFirstRunSetupQuits(t *testing.T) {
+	m, err := New(filepath.Join(t.TempDir(), "vsm.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newHarness(t, m)
+	h.keys("esc")
+	if !h.quit {
+		t.Fatal("esc on first-run setup should quit")
+	}
+}
+
+func TestAddUpdateRemove(t *testing.T) {
+	db := newFakeDB(t)
+	db.release(t, 2, "lib", "1.0.0", "1.21.6", nil)
+	db.release(t, 1, "carryon", "1.0.0", "1.21.6", map[string]string{"game": "", "lib": "1.0.0"})
+
+	dir := t.TempDir()
+	cfg := config.Default()
+	cfg.ModsDir, cfg.StoreDir, cfg.LockFile, cfg.GameVersion = filepath.Join(dir, "Mods"), filepath.Join(dir, "store"), filepath.Join(dir, "lock.json"), "1.21.6"
+	cfgPath := filepath.Join(dir, "vsm.toml")
+	if err := config.Save(cfgPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	m, err := New(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.mgr.DB.BaseURL = db.srv.URL
+	h := newHarness(t, m)
+	h.expect("No mods installed yet")
+
+	// Add pulls in the dependency.
+	h.keys("a", "carryon", "enter", "enter")
+	h.expect("Apply these changes?")
+	h.expect("+ carryon")
+	h.expect("+ lib")
+	h.keys("y")
+	h.expect("2 changes applied")
+	if got := modsIn(t, cfg.ModsDir); !reflect.DeepEqual(got, []string{"carryon-1.0.0.zip", "lib-1.0.0.zip"}) {
+		t.Fatalf("Mods folder: %v", got)
+	}
+	h.expect("dep of carryon")
+
+	// A new release shows up in the table and update installs it.
+	db.release(t, 1, "carryon", "1.1.0", "1.21.6", map[string]string{"lib": "1.0.0"})
+	h.keys("r")
+	h.expect("1.1.0")
+	h.keys("u")
+	h.expect("~ carryon")
+	h.keys("y")
+	if got := modsIn(t, cfg.ModsDir); !reflect.DeepEqual(got, []string{"carryon-1.1.0.zip", "lib-1.0.0.zip"}) {
+		t.Fatalf("Mods folder after update: %v", got)
+	}
+
+	// Only explicit mods can be removed, and the orphaned dependency goes too.
+	h.keys("j", "d") // cursor down to lib
+	h.expect("lib is only a dependency")
+	h.keys("k", "d")
+	h.expect("- carryon")
+	h.expect("- lib")
+	h.keys("y")
+	if got := modsIn(t, cfg.ModsDir); len(got) != 0 {
+		t.Fatalf("Mods folder after remove: %v", got)
+	}
+	l, err := lock.Load(cfg.LockFile)
+	if err != nil || len(l.Mods) != 0 {
+		t.Fatalf("lock after remove: %v %v", l, err)
+	}
+}
+
+func TestCheckGameVersion(t *testing.T) {
+	db := newFakeDB(t)
+	db.release(t, 1, "carryon", "1.0.0", "1.21.6", nil)
+
+	dir := t.TempDir()
+	cfg := config.Default()
+	cfg.ModsDir, cfg.StoreDir, cfg.LockFile, cfg.GameVersion = filepath.Join(dir, "Mods"), filepath.Join(dir, "store"), filepath.Join(dir, "lock.json"), "1.21.6"
+	cfgPath := filepath.Join(dir, "vsm.toml")
+	if err := config.Save(cfgPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	m, err := New(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.mgr.DB.BaseURL = db.srv.URL
+	h := newHarness(t, m)
+	h.keys("a", "carryon", "enter", "enter", "y")
+	h.expect("1 change applied")
+
+	h.keys("g", "enter") // empty means the latest stable game version
+	h.expect("Game 1.22.0")
+	h.expect("Some mods have no acceptable release for 1.22.0")
+	h.keys("esc")
+
+	db.release(t, 1, "carryon", "1.0.1", "1.22.0", nil)
+	h.keys("g", "1.22.0", "enter")
+	h.expect("Every mod has a release for 1.22.0")
+}
